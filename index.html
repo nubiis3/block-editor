@@ -1,0 +1,190 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>3D 레고판 배치 테스트</title>
+  <style>
+    html, body { margin:0; height:100%; overflow:hidden; }
+    #ui {
+      position:fixed; top:12px; left:12px; z-index:10;
+      background:#fff; padding:10px; border-radius:12px;
+      box-shadow:0 6px 24px rgba(0,0,0,.15);
+      font-family:system-ui; width:200px;
+    }
+    #ui button, #ui select { width:100%; margin:4px 0; padding:8px; }
+    #status { font-size:12px; opacity:.75; margin-top:6px; white-space:pre-wrap; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <select id="plate">
+      <option value="8x12">레고판 8×12</option>
+      <option value="10x16" selected>레고판 10×16</option>
+      <option value="12x16">레고판 12×16</option>
+    </select>
+
+    <button id="addCard">+ 명함꽂이 (4×6)</button>
+    <button id="addName">+ 명판 (6×2)</button>
+    <button id="addBox">+ 수납통 (6×6)</button>
+    <button id="rot">선택 회전(90°)</button>
+    <button id="save">저장(디자인번호)</button>
+
+    <div id="status">설명: 물체를 클릭하면 선택됩니다.</div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+    import { OrbitControls } from "https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js";
+
+    // ✅ 여기에 2단계에서 만든 Apps Script 웹앱 URL을 붙여넣으세요
+    const SAVE_URL = "여기에_웹앱_URL_붙여넣기";
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 2000);
+    camera.position.set(80, 90, 120);
+
+    const renderer = new THREE.WebGLRenderer({ antialias:true });
+    renderer.setSize(innerWidth, innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0,0,0);
+    controls.update();
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
+    const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+    dir.position.set(200, 300, 150);
+    scene.add(dir);
+
+    // ✅ 스터드 간격(느낌용). 나중에 실제 규격 맞추고 싶으면 조절
+    const studPitch = 8;
+
+    let plateW = 10, plateH = 16;
+    let plateMesh, gridHelper;
+
+    const items = [];
+    let selected = null;
+
+    function setStatus(msg){ document.getElementById('status').textContent = msg; }
+
+    function rebuildPlate() {
+      if (plateMesh) scene.remove(plateMesh);
+      if (gridHelper) scene.remove(gridHelper);
+
+      const geom = new THREE.BoxGeometry(plateW*studPitch, 6, plateH*studPitch);
+      const mat  = new THREE.MeshStandardMaterial({ color: 0x9a9a9a });
+      plateMesh = new THREE.Mesh(geom, mat);
+      plateMesh.position.y = -3;
+      scene.add(plateMesh);
+
+      gridHelper = new THREE.GridHelper(Math.max(plateW, plateH)*studPitch, Math.max(plateW, plateH));
+      gridHelper.position.y = 0.01;
+      scene.add(gridHelper);
+
+      setStatus(`레고판: ${plateW}×${plateH}\n제품 클릭 → 선택\n회전/저장 가능`);
+    }
+
+    function parsePlate(val) {
+      const [w,h] = val.split('x').map(Number);
+      plateW = w; plateH = h;
+      rebuildPlate();
+    }
+
+    parsePlate(document.getElementById('plate').value);
+    document.getElementById('plate').addEventListener('change', e => parsePlate(e.target.value));
+
+    function addItem(sku, footprintW, footprintH, color) {
+      // ✅ 지금은 테스트용 네모박스. 나중에 GLB로 교체하면 진짜 제품처럼 보임
+      const geom = new THREE.BoxGeometry(footprintW*studPitch, 18, footprintH*studPitch);
+      const mat  = new THREE.MeshStandardMaterial({ color });
+      const mesh = new THREE.Mesh(geom, mat);
+
+      mesh.position.set(0, 9, 0);
+      scene.add(mesh);
+
+      const obj = { sku, x:0, y:0, rot:0, w:footprintW, h:footprintH, mesh };
+      items.push(obj);
+      selected = obj;
+
+      setStatus(`추가됨: ${sku}\n(지금은 중앙에 놓임)\n제품 클릭 → 선택`);
+    }
+
+    document.getElementById('addCard').onclick = () => addItem("cardholder_v1", 4, 6, 0x4b5563);
+    document.getElementById('addName').onclick = () => addItem("nameplate_v1", 6, 2, 0x111827);
+    document.getElementById('addBox').onclick  = () => addItem("storage_v1", 6, 6, 0x6b7280);
+
+    document.getElementById('rot').onclick = () => {
+      if (!selected) return alert("먼저 제품을 클릭해서 선택하세요!");
+      selected.rot = (selected.rot + 90) % 360;
+      selected.mesh.rotation.y = THREE.MathUtils.degToRad(selected.rot);
+      setStatus(`선택: ${selected.sku}\n회전: ${selected.rot}°`);
+    };
+
+    // ✅ 클릭해서 선택하기
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    window.addEventListener('pointerdown', (ev) => {
+      mouse.x = (ev.clientX / innerWidth) * 2 - 1;
+      mouse.y = -(ev.clientY / innerHeight) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+      const intersects = raycaster.intersectObjects(items.map(i => i.mesh));
+      if (intersects.length) {
+        const m = intersects[0].object;
+        selected = items.find(i => i.mesh === m);
+        setStatus(`선택: ${selected.sku}\n회전/저장 가능`);
+      }
+    });
+
+    async function saveDesign() {
+      if (!SAVE_URL || SAVE_URL.includes("여기에_웹앱_URL")) {
+        alert("SAVE_URL(웹앱 URL)을 먼저 붙여넣어야 합니다!");
+        return;
+      }
+
+      const payload = {
+        plate: { w: plateW, h: plateH, studPitch },
+        items: items.map(i => ({ sku: i.sku, x: i.x, y: i.y, rot: i.rot, w:i.w, h:i.h }))
+      };
+
+      const designId = crypto.randomUUID();
+
+      const res = await fetch(SAVE_URL, {
+        method: "POST",
+        headers: { "Content-Type":"application/json" },
+        body: JSON.stringify({
+          designId,
+          payload,
+          userAgent: navigator.userAgent,
+          referrer: document.referrer
+        })
+      });
+
+      const out = await res.json();
+      if (!out.ok) throw new Error(out.error || "save failed");
+
+      // ✅ 러버블에 iframe으로 넣었을 때 부모에 designId 전달(가능하면 활용)
+      window.parent?.postMessage({ type:"DESIGN_SAVED", designId: out.designId }, "*");
+
+      setStatus(`저장 완료!\n디자인번호:\n${out.designId}\n\n이 번호를 주문폼에 붙여넣기`);
+      alert("저장 완료! 디자인번호를 주문폼에 붙여넣으세요:\n" + out.designId);
+    }
+
+    document.getElementById('save').onclick = () => {
+      saveDesign().catch(err => alert("저장 실패: " + err.message));
+    };
+
+    function animate() {
+      requestAnimationFrame(animate);
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth/innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+  </script>
+</body>
+</html>
